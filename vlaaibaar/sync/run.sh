@@ -91,8 +91,11 @@ case "${ACTION}" in
   db-push)
     require_push
     echo "Pushing local database to ${SSH_TARGET}:${REMOTE_PATH}"
-    # Restore with Craft's own command (uses the server's .env), then apply pending migrations/project config
-    mysqldump db | gzip | ssh "${SSH_TARGET}" "$(remote_setup)"'tmp=$(mktemp /tmp/ddev-push-XXXXXX.sql); trap "rm -f $tmp" EXIT; gunzip -c > "$tmp"; "$PHP" craft db/restore "$tmp" --interactive=0; "$PHP" craft up --interactive=0'
+    # Restore with Craft's own command (uses the server's .env), then apply pending migrations/project config.
+    # Locally DDEV runs MySQL 8, where tables can get a utf8mb4_0900_* collation. MariaDB and MySQL 5.7
+    # (e.g. on Cloudways) don't know those, so the restore fails halfway. Rewrite them to
+    # utf8mb4_unicode_ci in the schema, leaving INSERT lines (the content) untouched.
+    mysqldump db | sed -E '/^INSERT INTO /!s/utf8mb4_0900_[a-z_]+/utf8mb4_unicode_ci/g' | gzip | ssh "${SSH_TARGET}" "$(remote_setup)"'tmp=$(mktemp /tmp/ddev-push-XXXXXX.sql); trap "rm -f $tmp" EXIT; gunzip -c > "$tmp"; "$PHP" craft db/restore "$tmp" --interactive=0; "$PHP" craft up --interactive=0'
     ;;
 
   files-push)
