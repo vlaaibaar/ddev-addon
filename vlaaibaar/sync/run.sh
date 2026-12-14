@@ -28,7 +28,6 @@ fi
 
 : "${SSH_HOST:?SSH_HOST is not set in ${ENVIRONMENT}.env}"
 : "${REMOTE_PATH:?REMOTE_PATH is not set in ${ENVIRONMENT}.env}"
-: "${REMOTE_UPLOADS:?REMOTE_UPLOADS is not set in ${ENVIRONMENT}.env}"
 ALLOW_PUSH="${ALLOW_PUSH:-false}"
 
 case "${SSH_HOST}" in
@@ -62,27 +61,30 @@ remote_setup() {
     "${REMOTE_PHP}" "${REMOTE_PATH}"
 }
 
-# Extra folders synced along with the uploads, from EXTRA_DIRS (space-separated). Each entry is a
-# path relative to the project root, on the server relative to REMOTE_PATH, or "local:remote" when
-# the folder is elsewhere on the server (remote absolute, or relative to the SSH user's home).
-# Prints one "local<TAB>remote" line per entry.
+# Upload dirs come from upload_dirs in .ddev/config.yaml, which DDEV passes in as DDEV_FILES_DIRS
+# (absolute, comma-separated, first one = DDEV_FILES_DIR). On the server each one is the same path
+# relative to REMOTE_PATH. REMOTE_UPLOADS can override the first one (e.g. a shared dir).
+APPROOT="/var/www/html"
+[ -n "${DDEV_FILES_DIR:-}" ] || fail "No upload dir: set upload_dirs in .ddev/config.yaml."
+project_path() {
+  case "$1" in
+    "${APPROOT}"/?*) printf '%s' "${1#"${APPROOT}"/}" ;;
+    *) fail "Upload dir $1 is outside the project." ;;
+  esac
+}
+REMOTE_UPLOADS="${REMOTE_UPLOADS:-${REMOTE_PATH%/}/$(project_path "${DDEV_FILES_DIR}")}"
+
+# The other upload dirs, which DDEV doesn't import: one "local<TAB>remote" line each.
 extra_dirs() {
-  local entry local_dir remote_dir
-  for entry in ${EXTRA_DIRS:-}; do
-    case "${entry}" in
-      *:*) local_dir="${entry%%:*}"; remote_dir="${entry#*:}" ;;
-      *) local_dir="${entry}"; remote_dir="${REMOTE_PATH%/}/${entry}" ;;
-    esac
-    local_dir="${local_dir%/}"
-    remote_dir="${remote_dir%/}"
-    case "/${local_dir}/" in
-      //|/[/]*|*/../*|*/./*) fail "Invalid EXTRA_DIRS entry '${entry}': use a path relative to the project root." ;;
-    esac
-    [ -n "${remote_dir}" ] || fail "Invalid EXTRA_DIRS entry '${entry}': empty remote path."
-    printf '%s\t%s\n' "${local_dir}" "${remote_dir}"
+  local dir rel
+  local IFS=,
+  for dir in ${DDEV_FILES_DIRS:-}; do
+    [ "${dir}" = "${DDEV_FILES_DIR}" ] && continue
+    rel="$(project_path "${dir}")"
+    printf '%s\t%s\n' "${dir}" "${REMOTE_PATH%/}/${rel}"
   done
 }
-# Check EXTRA_DIRS before anything is synced.
+# Check the upload dirs before anything is synced.
 extra_dirs >/dev/null
 
 case "${ACTION}" in
@@ -109,7 +111,7 @@ case "${ACTION}" in
         cp -p "${DDEV_FILES_DIR}/${keep}" "${DOWNLOADS}/files/${keep}"
       fi
     done
-    # Extra folders go straight into the project (DDEV only imports into the first upload dir).
+    # The other upload dirs go straight into the project (DDEV only imports into the first one).
     # Mirrors the server like the uploads; the excludes keep a local .gitignore/.gitkeep.
     extra_dirs | while IFS="$(printf '\t')" read -r local_dir remote_dir; do
       if ! ssh "${SSH_TARGET}" "test -d $(printf '%q' "${remote_dir}")" </dev/null; then
@@ -117,9 +119,9 @@ case "${ACTION}" in
         continue
       fi
       echo "Pulling ${remote_dir} into ${local_dir}"
-      mkdir -p "/var/www/html/${local_dir}"
+      mkdir -p "${local_dir}"
       rsync -az --delete --exclude=/.gitignore --exclude=/.gitkeep \
-        "${SSH_TARGET}:${remote_dir}/" "/var/www/html/${local_dir}/" </dev/null
+        "${SSH_TARGET}:${remote_dir}/" "${local_dir}/" </dev/null
     done
     ;;
 
@@ -141,16 +143,16 @@ case "${ACTION}" in
     # pull: files must stay readable for the web server and writable for the site's PHP user
     # (same group). No group or dir-time changes, so it also works on files owned by another user.
     rsync -az --no-group --omit-dir-times --chmod=D775,F664 "${DDEV_FILES_DIR}/" "${SSH_TARGET}:${REMOTE_UPLOADS}/"
-    # Extra folders: same flags, never deleting on the server. The local .gitignore/.gitkeep stay local.
+    # The other upload dirs: same flags, never deleting on the server. The local .gitignore/.gitkeep stay local.
     extra_dirs | while IFS="$(printf '\t')" read -r local_dir remote_dir; do
-      if [ ! -d "/var/www/html/${local_dir}" ]; then
+      if [ ! -d "${local_dir}" ]; then
         echo "Skipping ${local_dir}: it doesn't exist locally." >&2
         continue
       fi
       echo "Pushing ${local_dir} to ${SSH_TARGET}:${remote_dir}"
       ssh "${SSH_TARGET}" "umask 002; mkdir -p $(printf '%q' "${remote_dir}")" </dev/null
       rsync -az --no-group --omit-dir-times --chmod=D775,F664 --exclude=/.gitignore --exclude=/.gitkeep \
-        "/var/www/html/${local_dir}/" "${SSH_TARGET}:${remote_dir}/" </dev/null
+        "${local_dir}/" "${SSH_TARGET}:${remote_dir}/" </dev/null
     done
     ;;
 
