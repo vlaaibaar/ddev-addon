@@ -62,6 +62,29 @@ remote_setup() {
     "${REMOTE_PHP}" "${REMOTE_PATH}"
 }
 
+# Extra folders synced along with the uploads, from EXTRA_DIRS (space-separated). Each entry is a
+# path relative to the project root, on the server relative to REMOTE_PATH, or "local:remote" when
+# the folder is elsewhere on the server (remote absolute, or relative to the SSH user's home).
+# Prints one "local<TAB>remote" line per entry.
+extra_dirs() {
+  local entry local_dir remote_dir
+  for entry in ${EXTRA_DIRS:-}; do
+    case "${entry}" in
+      *:*) local_dir="${entry%%:*}"; remote_dir="${entry#*:}" ;;
+      *) local_dir="${entry}"; remote_dir="${REMOTE_PATH%/}/${entry}" ;;
+    esac
+    local_dir="${local_dir%/}"
+    remote_dir="${remote_dir%/}"
+    case "/${local_dir}/" in
+      //|/[/]*|*/../*|*/./*) fail "Invalid EXTRA_DIRS entry '${entry}': use a path relative to the project root." ;;
+    esac
+    [ -n "${remote_dir}" ] || fail "Invalid EXTRA_DIRS entry '${entry}': empty remote path."
+    printf '%s\t%s\n' "${local_dir}" "${remote_dir}"
+  done
+}
+# Check EXTRA_DIRS before anything is synced.
+extra_dirs >/dev/null
+
 case "${ACTION}" in
   auth)
     ssh-add -l >/dev/null || fail "Please run 'ddev auth ssh' before running this command."
@@ -86,6 +109,18 @@ case "${ACTION}" in
         cp -p "${DDEV_FILES_DIR}/${keep}" "${DOWNLOADS}/files/${keep}"
       fi
     done
+    # Extra folders go straight into the project (DDEV only imports into the first upload dir).
+    # Mirrors the server like the uploads; the excludes keep a local .gitignore/.gitkeep.
+    extra_dirs | while IFS="$(printf '\t')" read -r local_dir remote_dir; do
+      if ! ssh "${SSH_TARGET}" "test -d $(printf '%q' "${remote_dir}")" </dev/null; then
+        echo "Skipping ${local_dir}: ${remote_dir} doesn't exist on the server." >&2
+        continue
+      fi
+      echo "Pulling ${remote_dir} into ${local_dir}"
+      mkdir -p "/var/www/html/${local_dir}"
+      rsync -az --delete --exclude=/.gitignore --exclude=/.gitkeep \
+        "${SSH_TARGET}:${remote_dir}/" "/var/www/html/${local_dir}/" </dev/null
+    done
     ;;
 
   db-push)
@@ -106,6 +141,17 @@ case "${ACTION}" in
     # pull: files must stay readable for the web server and writable for the site's PHP user
     # (same group). No group or dir-time changes, so it also works on files owned by another user.
     rsync -az --no-group --omit-dir-times --chmod=D775,F664 "${DDEV_FILES_DIR}/" "${SSH_TARGET}:${REMOTE_UPLOADS}/"
+    # Extra folders: same flags, never deleting on the server. The local .gitignore/.gitkeep stay local.
+    extra_dirs | while IFS="$(printf '\t')" read -r local_dir remote_dir; do
+      if [ ! -d "/var/www/html/${local_dir}" ]; then
+        echo "Skipping ${local_dir}: it doesn't exist locally." >&2
+        continue
+      fi
+      echo "Pushing ${local_dir} to ${SSH_TARGET}:${remote_dir}"
+      ssh "${SSH_TARGET}" "umask 002; mkdir -p $(printf '%q' "${remote_dir}")" </dev/null
+      rsync -az --no-group --omit-dir-times --chmod=D775,F664 --exclude=/.gitignore --exclude=/.gitkeep \
+        "/var/www/html/${local_dir}/" "${SSH_TARGET}:${remote_dir}/" </dev/null
+    done
     ;;
 
   *)

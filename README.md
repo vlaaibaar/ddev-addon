@@ -37,6 +37,7 @@ Add `-y` to skip the confirmation prompt.
 | `SSH_USER` | Your own SSH user, in `<env>.local.env`. Optionally a shared user in `<env>.env`, which `.local.env` overrides. SSH keys handle authentication |
 | `REMOTE_PATH` | Folder with the `craft` executable. Relative paths start from the SSH user's home folder, so an absolute path (e.g. `/home/<server>.cloudwaysapps.com/<app>/public_html`) works for every user |
 | `REMOTE_UPLOADS` | Uploads folder on the server |
+| `EXTRA_DIRS` | Optional. Other folders synced along with the uploads, space-separated, e.g. `"web/afas-uploads storage/formie-uploads"`. Paths are relative to the project root, and on the server to `REMOTE_PATH`. Write `local:remote` when the folder is elsewhere on the server (e.g. a shared dir with release/symlink deploys) |
 | `ALLOW_PUSH` | `true` allows `ddev push`. Created as `false` for production, `true` for staging |
 | `REMOTE_PHP` | Optional. PHP binary on the server, default `php<version>` from `php_version` in `.ddev/config.yaml` (e.g. `php8.3`), falling back to `php` if that doesn't exist |
 
@@ -44,4 +45,5 @@ How it works:
 - The database is exported and restored with Craft's `craft db/backup` / `db/restore` on the server, so no database passwords are needed locally. After a push, `craft up` runs. MySQL 8 collations (`utf8mb4_0900_*`) in the local schema are rewritten to `utf8mb4_unicode_ci` on push, so the dump also restores on MariaDB or MySQL 5.7.
 - Commands on the server run with `umask 002`, and pushed uploads get fixed modes (directories `775`, files `664`), so they stay readable for the web server and writable for the site, whoever owns them.
 - Pulling uploads mirrors the server (local-only files are removed), except a `.gitignore` or `.gitkeep` at the top of the local upload dir, which is kept. Pushing uploads never deletes files on the server.
-- Local uploads go to the project's `upload_dirs` (set in `.ddev/config.yaml`).
+- Local uploads go to the project's `upload_dirs` (set in `.ddev/config.yaml`); DDEV only imports into the first one.
+- `EXTRA_DIRS` follow the same rules (pull mirrors, keeping a local top-level `.gitignore`/`.gitkeep`; push never deletes and uses the same modes), and `--skip-files` skips them too. A folder missing on the server is skipped on pull and created on push.
